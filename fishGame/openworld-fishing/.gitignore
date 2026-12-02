@@ -10,8 +10,7 @@ dist/
 probe-shots/
 *.log
 
-# verification screenshots are large; keep the reports, drop the images
-verify-*/*.png
-verify-*/*.jpg
+# verification output is reproducible; keep it out of the repo
+verify-*/
 probe-*.json
 probe-out.txt

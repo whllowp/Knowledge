@@ -34,9 +34,11 @@ import { keepFish, cook, tickBuffs, activeBuffs, availableRecipes, buffMods, add
 import { Contest } from './systems/contest.js';
 import { Survival } from './systems/survival.js';
 import { RivalRSI } from './systems/rsi.js';
+import { SpawnDirector } from './systems/spawnDirector.js';
+import { Leviathan } from './entities/leviathan.js';
 import { BAITS, LURES, baitById, lureById } from './data/gear.js';
 
-const VERSION = '6.4.0';
+const VERSION = '6.5.0';
 
 /** Photo-mode colour grades, applied to the canvas and baked into captures. */
 const PHOTO_FILTERS = {
@@ -221,6 +223,10 @@ class Game {
     this.rsi.init(this.world);
     this._rsiDay = Math.floor(this.world?.sky?.dayCount ?? 0);
     this.contest = new Contest(this);
+    // ---- decision-model spawn director (v6.5.0): NPC anglers + deep creatures
+    const dmProvider = flag('dm', 'auto');
+    this.spawnDirector = new SpawnDirector(this, { provider: dmProvider });
+    this.spawnDirector.init();
     this.contest.on('finish', (res) => {
       const me = res.table.find((e) => e.you);
       this.hud.showToast(
@@ -912,6 +918,7 @@ class Game {
         this._updateGrade();
         this._updateSeaWay();
         this.survival.update(dt, { player: this.player, world: this.world });
+        this.spawnDirector?.update(dt * tScale);
         this._updateRSI();
         this._refreshPointerLockHint?.();
         this._updateAudio(dt);
@@ -1653,6 +1660,49 @@ window.__DATA = { FISH, RARITY };
 // tree-shakes the whole block.
 if (import.meta.env.DEV) window.__DEBUG = {
   game,
+  // ---- decision-model spawn director (v6.5.0)
+  spawn: {
+    state: () => game.spawnDirector.state(),
+    questions: () => {
+      const st = game.spawnDirector.state();
+      const qs = game.spawnDirector.questions(st, game.spawnDirector.candidates());
+      return Object.keys(qs);
+    },
+    decide: (reason = 'debug') => game.spawnDirector.decide(reason),
+    decideLocal: (reason = 'debug') => game.spawnDirector.decideLocal(reason),
+    client: () => game.spawnDirector.client.snapshot(),
+    last: () => game.spawnDirector.lastAnswer,
+    snapshot: () => game.spawnDirector.snapshot(),
+    npc: (kind = 'veteran') => {
+      const spots = game.spawnDirector.candidates();
+      const spot = spots[0];
+      if (!spot) return null;
+      const n = game.spawnDirector.spawnNpc(kind, spot, { spawned: [] });
+      return n || null;
+    },
+    // Live handles (not snapshots) so probes can move them around.
+    beast: (kind = 'leviathan', size = 0.6) => {
+      const m = game.spawnDirector.spawnMonster(kind, size, { spawned: [] });
+      return m || null;
+    },
+    beastAt: (kind = 'leviathan', x = 0, z = 0, size = 0.6) => {
+      const m = new Leviathan({ kind, x, z, size });
+      m.homeX = x;
+      m.homeZ = z;
+      game.spawnDirector.monsters.push(m);
+      game.world.engine.dynamicGroup.add(m.group);
+      return m;
+    },
+    clear: () => {
+      game.spawnDirector.clear('debug');
+      return game.spawnDirector.snapshot().npcs.length + game.spawnDirector.snapshot().monsters.length;
+    },
+    step: (seconds = 1) => {
+      // advance only the director's creatures, for deterministic tests
+      for (let t = 0; t < seconds; t += 0.05) game.spawnDirector.update(0.05);
+      return game.spawnDirector.snapshot();
+    },
+  },
   forceBite: () => {
     if (!game.fishing.isActive) game.fishing.beginCharge(), game.fishing.releaseCharge();
     game.fishing.state = STATE.WAITING;

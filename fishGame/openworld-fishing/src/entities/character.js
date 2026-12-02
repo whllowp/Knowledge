@@ -34,6 +34,11 @@ export class Angler {
     this._strikeT = -1;
     this._lean = 0;
 
+    // Optional per-figure palette so NPCs read as different people while the
+    // rig stays identical (one code path, one draw-call shape).
+    const pal = { ...(opts.palette || {}) };
+    const col = (key, fallback) => (pal[key] === undefined ? fallback : pal[key]);
+
     const mat = (color, flat = true) => {
       const m = new THREE.MeshLambertMaterial({ color, flatShading: flat });
       this._disposables.push(m);
@@ -45,14 +50,14 @@ export class Angler {
     };
 
     this.mats = {
-      skin: mat(SKIN),
-      jacket: mat(JACKET),
-      jacketDark: mat(JACKET_DARK),
-      pants: mat(PANTS),
-      boots: mat(BOOTS),
-      hat: mat(HAT),
-      pack: mat(PACK),
-      rod: mat(ROD, false),
+      skin: mat(col('skin', SKIN)),
+      jacket: mat(col('jacket', JACKET)),
+      jacketDark: mat(col('jacketDark', JACKET_DARK)),
+      pants: mat(col('pants', PANTS)),
+      boots: mat(col('boots', BOOTS)),
+      hat: mat(col('hat', HAT)),
+      pack: mat(col('pack', PACK)),
+      rod: mat(col('rod', ROD), false),
       metal: mat(0x9aa4ad, false),
     };
 

@@ -658,6 +658,13 @@ const BUILDERS = {
     tone(ctx, out, t0, 0.18, { freq: 320 * p.rate, to: 180 * p.rate, type: 'sine', vol: 0.05 * p.volume, attack: 0.008 });
   },
 
+  // ---- deep-water dread (v6.5.0)
+  rumble: (ctx, out, t0, p) => {
+    tone(ctx, out, t0, 1.9, { freq: 52 * p.rate, to: 33 * p.rate, type: 'sine', vol: 0.3 * p.volume, attack: 0.35 });
+    tone(ctx, out, t0 + 0.1, 1.5, { freq: 78 * p.rate, to: 46 * p.rate, type: 'triangle', vol: 0.12 * p.volume, attack: 0.4 });
+    burst(ctx, out, t0, 1.6, { type: 'lowpass', freq: 260 * p.rate, q: 0.8, vol: 0.18 * p.volume, attack: 0.5, sweepTo: 90, sweepAt: 0.9 });
+  },
+
   bell: (ctx, out, t0, p) => {
     const partials = [1, 2.01, 2.98, 4.2, 5.4];
     const amps = [0.22, 0.1, 0.07, 0.04, 0.025];
@@ -1750,6 +1757,7 @@ export const SFX = Object.freeze([
   'hull_thud',
   'keel_scrape',
   'oar_dip',
+  'rumble',
   'bell',
 ]);
 

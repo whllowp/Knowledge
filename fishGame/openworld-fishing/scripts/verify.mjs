@@ -580,6 +580,28 @@ async function main() {
   await btlog('hud-gone', `(() => { const el = document.getElementById('boatHud'); return JSON.stringify({hidden: el.classList.contains('hidden')}); })()`);
   step('boat-v640', { btFlow });
 
+  // ---- v6.5.0: decision-model driven NPC / monster spawning
+  const dmFlow = [];
+  const dmlog = async (label, expr) => {
+    const r = await cdp.evaluate(expr);
+    dmFlow.push({ label, ok: r.ok, value: r.value, error: r.error });
+    return r;
+  };
+  await dmlog('client', `(() => { const c = __DEBUG.spawn.client(); return JSON.stringify({provider: c.provider, model: c.model, endpoint: c.endpoint, stats: c.stats}); })()`);
+  await dmlog('questions', `(() => { const qs = __DEBUG.spawn.questions(); return JSON.stringify({count: qs.length, ids: qs}); })()`);
+  await dmlog('state', `(() => { const s = __DEBUG.spawn.state(); return JSON.stringify({hour: s.hour, phase: s.phase, region: s.region, depth: s.depth, npcs: s.npcs, monsters: s.monsters}); })()`);
+  await dmlog('clear', `(() => { __DEBUG.spawn.clear(); return 1; })()`);
+  await dmlog('decide-local', `(() => { const e = __DEBUG.spawn.decideLocal('verify'); const a = e.answers; return JSON.stringify({source: e.source, spawned: e.spawned, pop: +(a.pop?.noul ?? 0).toFixed(2), kind: a.kind?.choice, spot: a.spot?.choice, beast: +(a.beast?.noul ?? 0).toFixed(2), beastKind: a.beastKind?.choice, threat: a.threat?.score, npcs: __GAME.spawnDirector.npcs.length, monsters: __GAME.spawnDirector.monsters.length}); })()`);
+  await sleep(400);
+  await dmlog('npc-live', `(() => { const n = __GAME.spawnDirector.npcs[0]; if (!n) return JSON.stringify({none: true}); const p = __GAME.player.position; return JSON.stringify({label: n.label, spot: n.spotId, dist: +n.distanceTo(p.x, p.z).toFixed(1), state: n.state, meshes: n.root.children.length}); })()`);
+  await dmlog('npc-approach', `(() => { const n = __GAME.spawnDirector.npcs[0]; if (!n) return JSON.stringify({none: true}); const t = n.root.position; __GAME.player.teleport(t.x + 3, t.z + 3); __DEBUG.spawn.step(0.6); return JSON.stringify({dist: +n.distanceTo(__GAME.player.position.x, __GAME.player.position.z).toFixed(1), turned: Number.isFinite(n.root.rotation.y)}); })()`);
+  await dmlog('npc-expire', `(() => { const n = __GAME.spawnDirector.npcs[0]; if (!n) return JSON.stringify({none: true}); n.age = n.lifetime + 1; __DEBUG.spawn.step(0.2); return JSON.stringify({remaining: __GAME.spawnDirector.npcs.length, disposed: !n.root.parent}); })()`);
+  await dmlog('beast-spawn', `(() => { __DEBUG.spawn.clear(); const m = __DEBUG.spawn.beast('leviathan', 0.8); if (!m) return JSON.stringify({none: true}); return JSON.stringify({kind: m.kind, label: m.label, size: m.size, depth: +__GAME.world.depthAt(m.x, m.z).toFixed(1), y: +m.position.y.toFixed(2)}); })()`);
+  await dmlog('beast-rise', `(() => { const m = __GAME.spawnDirector.monsters[0]; if (!m) return JSON.stringify({none: true}); __GAME.player.teleport(m.x + 18, m.z + 18); const san0 = __GAME.survival.state.sanity; let peak = 0; for (let i = 0; i < 80; i++) { __DEBUG.spawn.step(0.25); peak = Math.max(peak, m.surfaced); if (peak > 0.6) break; } const surf = __GAME.world.surfaceHeight(m.x, m.z); return JSON.stringify({peak: +peak.toFixed(2), y: +m.position.y.toFixed(2), surface: +surf.toFixed(2), aboveWater: m.position.y > surf - 2.2, sanityDrop: +(san0 - __GAME.survival.state.sanity).toFixed(3)}); })()`);
+  await dmlog('beast-event', `(() => { const m = __GAME.spawnDirector.monsters[0]; const ev = []; if (!m) return JSON.stringify({none: true}); for (let i = 0; i < 40; i++) { m._stir = 0; m.surfaced = 0.9; __DEBUG.spawn.step(0.25); } return JSON.stringify({sanity: +__GAME.survival.state.sanity.toFixed(3), monsters: __GAME.spawnDirector.monsters.length}); })()`);
+  await dmlog('cleanup', `(() => { __DEBUG.spawn.clear(); return JSON.stringify({npcs: __GAME.spawnDirector.npcs.length, monsters: __GAME.spawnDirector.monsters.length}); })()`);
+  step('spawn-v650', { dmFlow });
+
   // ---- v6.0.0: RSI (dream-evaluated, Pareto-front, gated rival evolution)
   const rsiFlow = [];
   const rsilog = async (label, expr) => {

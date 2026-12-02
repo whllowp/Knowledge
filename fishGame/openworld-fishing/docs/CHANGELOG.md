@@ -8,6 +8,85 @@
 
 ---
 
+## v6.5.0 — 决策模型驱动的 NPC 与水下巨物刷新
+
+这一轮把「谁出现在世界上、在哪儿出现」从写死的坐标表，换成由**决策模型**（阿里云
+Model Studio Decision API）在运行时给出的概率判断。游戏本体不联网也能跑：同一个问题集
+有 `local` 打分兜底，云端只负责在提供 key 时把判断升级为上下文感知。
+
+### 决策模型客户端（`src/systems/decisionModel.js`）
+
+- `DecisionClient` 支持 `provider: 'auto' | 'cloud' | 'local'`：`auto` 先探 `/decision/health`，
+  有 key 走云端，否则本地。
+- `ask({state, questions})` **永不抛错**：超时、断网、503 都静默回落到本地打分，并把
+  `fallbacks` / `lastError` 记进 `stats`，所以一次网络抖动不会让世界停止刷新。
+- 三类问题全部支持：`choice`（谁）、`noul`（要不要）、`score`（多凶），返回结构与云端一致
+  （`choice` / `noul` / `score` + `confidence` + `probabilities`）。
+- 每个问题可带一个 `local(state)` 权重提示；`wireQuestion()` 在发网前把它剥掉——云端看不到
+  我们的「设计者先验」，本地兜底却依赖它。
+
+### 刷新导演（`src/systems/spawnDirector.js`）
+
+- 每次决策把世界压成一个状态快照：时刻/相位/夜晚系数/天气/海况/风/温度/季节/区域/水深/
+  附近是否有深水/船上/等级/金币/理智/血量/饥饿/现存 NPC 与巨物/距上次刷新的秒数……
+- 六个问题：`pop`（现在要不要有人）、`kind`（老钓客 / 年轻钓手 / 行脚商 / 船工）、
+  `spot`（在哪个岸点）、`beast`（水下要不要起东西）、`beastKind`（渊鲸 / 渊蛇）、
+  `threat`（压迫感 0–4，直接决定体型与巡游半径）。
+- 节流：`MIN_GAP = 11s` 决策一次、`IDLE_GAP = 24s` 兜底、`sinceNpc < 40s` 与
+  `sinceBeast < 90s` 时大幅降权——不会刚刷完又刷。
+- 候选岸点只取 `!waterOnly` 且距玩家 26–170 m 的最近 5 个，避开「刷在脸上」。
+- 本地先验（就是设计）：夜晚人少（×0.45）、暴风雨人更少（×0.4）、刚刷过的人气冷却（×0.25）；
+  早晨偏年轻钓手（×2.2）、黄昏偏老钓客（×1.8）、阴雨天偏船工（×1.6）、等级 ≥5 出现行脚商；
+  巨物偏好深水（×1.6）、外海（×1.7）、夜晚（×1.5）、暴风雨（×2.0）、大浪（×1.3）、
+  理智低（×1.5）、在船上（×1.3）。
+- `noul` 本地权重写成 `{yes: w * 1.9, no: 1}`，使 P(yes) = 1.9w/(1+1.9w)：中性时刻 ≈0.66
+  （会刷）、冷却时刻 ≈0.32（不刷），避免旧写法权重上限 0.5 永远打不过 0.55 阈值。
+
+### 实体
+
+- `src/entities/npcAngler.js`：四种 NPC（老钓客 / 年轻钓手 / 行脚商 / 船工），复用 `Angler`
+  模型并支持 `palette` 换色；状态机 `rest → cast → hold → reel`，玩家进入 7.5 m 会转头并
+  喊话（26–48 s 冷却），有寿命，到点自动离场。
+- `src/entities/leviathan.js`：两种水下巨物——**渊鲸**（13 m 级鲸形 + 尾鳍 / 胸鳍 / 背鳍）
+  与**渊蛇**（9 节球链 + 头锥）。巡游会避浅水（前方 < 6 m 转向）、按 `_riseTimer` 上浮循环，
+  `surfaced` 0→1 平滑插值；渊鲸半潜（`surfaceY - 0.4 × scale`），渊蛇把整串脊背托出水面
+  （`surfaceY + 0.08 × scale`）。浮出时若玩家在 90 m 内，会推一条
+  「水下有巨大的东西浮起：渊鲸」+ 低频 `rumble` + 屏幕轻震 + 掉一点理智。
+
+### 本地校准脚本（`scripts/dm-calibrate.mjs`）
+
+不烧 token 就能看刷新倾向：在页面里跑 48 组状态（时刻 × 天气 × 海况 × 理智），输出每组的
+`pop` / `beast` 概率与实际刷出的 NPC 种类。
+
+```
+48 组实测（`?dm=local`）：
+NPC 刷新率 33.3%（年轻钓手 12 / 老钓客 28 / 船工 8——早上出年轻人、坏天气出船工）
+巨物刷新率 50.0%：晴天 0.55（不刷）、小雨 0.63（刷）、暴雨 0.71（刷）；沙尘/晴朗正午不刷
+pop：晴天 0.46、暴雨 0.26（坏天气人少）
+```
+
+### 云端接入（可选）
+
+`vite.config.js` 里加了一个开发/预览中间件 `/decision`，把请求转发到
+`https://{DASHSCOPE_WORKSPACE}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone`，
+带上 `Authorization: Bearer $DASHSCOPE_API_KEY`。设置这两个环境变量后重启 dev server 即可：
+
+```powershell
+$env:DASHSCOPE_API_KEY = 'sk-…'
+$env:DASHSCOPE_WORKSPACE = 'your-workspace-id'
+npm run dev
+```
+
+没设置时 `/decision/health` 返回 `ok: false`，客户端保持在本地档位，行为完全可玩。
+
+### 验证
+
+`scripts/verify.mjs` 新增 `spawn-v650` 流程（client / questions / state / decide-local /
+npc-live / npc-approach / npc-expire / beast-spawn / beast-rise / beast-event / cleanup），
+全量跑通。
+
+---
+
 ## v6.4.0 — 开船：自由操控、船体细节、真实浮力与撞击
 
 这一轮把「船」从一个会平移的木板升级成有浮力、有惯性、会受伤的物体。

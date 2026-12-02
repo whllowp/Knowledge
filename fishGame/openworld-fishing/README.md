@@ -239,6 +239,40 @@ chartered ones, all on the same physics: lofted hull, six-point buoyancy on the
 live wave field, keel-based drag and steering, planing, hull damage with breach,
 grounding, impact shake and a dedicated boat HUD.
 
+**Decision-model spawning (v6.5).** Who shows up on the island — and when a
+leviathan breaks the surface — is decided at runtime by a *decision model*
+(Alibaba Cloud Model Studio Decision API) instead of a fixed spawn table. Every
+few seconds the director compresses the world into a state snapshot (hour, night
+factor, weather, sea, depth, region, sanity, boat, recent spawns …) and asks six
+typed questions: `pop` and `kind` (does anyone arrive, and who), `spot` (where),
+`beast` and `beastKind` (does something rise, whale or serpent) and `threat`
+(0–4, which sets size and patrol radius). Answers are probabilities, not
+commands, so a calm noon stays empty while a stormy night puts a serpent under
+your hull.
+
+- **Never needs the network.** Each question carries a `local(state)` weight hint;
+  the cloud model only sees the question, the local scorer keeps the same answer
+  shape. A timeout, a 503 or a missing key silently falls back to the local
+  scorer, so the world never stops spawning because Wi-Fi hiccuped.
+- **Designer priors in code.** Night and storms thin the anglers out
+  (×0.45 / ×0.4), mornings favour the young angler (×2.2), dusk the veteran
+  (×1.8), bad weather the boatman (×1.6), level ≥ 5 the trader. Beasts prefer
+  deep water (×1.6), the open sea (×1.7), night (×1.5), storms (×2.0), rough
+  seas (×1.3), low sanity (×1.5) and being aboard (×1.3).
+- **Two creatures.** 渊鲸 (a 13 m whale: fluke, pectoral fins, dorsal ridge, rides
+  half-submerged) and 渊蛇 (nine coil spheres plus a head, hauling its whole back
+  out of the water). Both avoid the shallows, rise on a timer, and — when you are
+  within 90 m — push a toast, a low `rumble` and a small sanity hit.
+- `node scripts/dm-calibrate.mjs` sweeps 48 world states through the local
+  provider and prints the spawn rate per condition, so the priors can be tuned
+  without spending model tokens: 33.3% of states produce an NPC (young/veteran/
+  boatman split follows the clock and weather), 50% produce a beast — 0 at clear
+  noon (0.55), on in rain (0.63) and storm (0.71).
+
+Set `DASHSCOPE_API_KEY` (and optionally `DASHSCOPE_WORKSPACE`) to switch the same
+questions over to the cloud endpoint through the `/decision` dev proxy; without
+them the game runs on the local scorer.
+
 ## Verification
 
 The game is verified in a real browser, headlessly, with Chrome DevTools Protocol:
@@ -280,6 +314,7 @@ and single-species-dominance problems.
 | `?perf=1` | Show the performance overlay |
 | `?diag=1` | Mirror diagnostics into the DOM |
 | `?noadapt=1` | Disable adaptive quality (for stable screenshots) |
+| `?dm=local\|cloud\|auto` | Spawn director provider (default `auto`: cloud when a key is configured) |
 
 ## Performance notes
 

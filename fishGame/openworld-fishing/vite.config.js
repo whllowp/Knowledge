@@ -1,8 +1,77 @@
 import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 
+/**
+ * Decision-model proxy (v6.5.0).
+ *
+ * The browser never sees the API key: this middleware holds it server-side and
+ * forwards `/decision` to Alibaba Cloud Model Studio's System One endpoint
+ * (`/compatible-mode/v1/systemone`). `/decision/health` tells the client whether
+ * a key is configured, so the game silently falls back to its local provider.
+ *
+ *   DASHSCOPE_API_KEY   — the bearer token (required for cloud decisions)
+ *   DASHSCOPE_WORKSPACE — workspace id, or set DECISION_MODEL_URL for a full URL
+ *   DECISION_MODEL      — model id (default `decision-model`)
+ */
+function decisionProxy() {
+  const key = process.env.DASHSCOPE_API_KEY || '';
+  const model = process.env.DECISION_MODEL || 'decision-model';
+  const url =
+    process.env.DECISION_MODEL_URL ||
+    (process.env.DASHSCOPE_WORKSPACE
+      ? `https://${process.env.DASHSCOPE_WORKSPACE}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone`
+      : '');
+
+  const handler = async (req, res, next) => {
+    if (!req.url?.startsWith('/decision')) return next();
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+
+    if (req.url.startsWith('/decision/health')) {
+      res.end(JSON.stringify({ ok: !!(key && url), model, endpoint: url ? 'configured' : 'unset' }));
+      return;
+    }
+    if (req.method !== 'POST') {
+      res.statusCode = 405;
+      res.end(JSON.stringify({ error: 'POST only' }));
+      return;
+    }
+    if (!key || !url) {
+      res.statusCode = 503;
+      res.end(JSON.stringify({ error: 'decision model not configured' }));
+      return;
+    }
+
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    try {
+      const upstream = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+        body,
+      });
+      const text = await upstream.text();
+      res.statusCode = upstream.status;
+      res.end(text);
+    } catch (err) {
+      res.statusCode = 502;
+      res.end(JSON.stringify({ error: String(err?.message || err) }));
+    }
+  };
+
+  return {
+    name: 'decision-proxy',
+    configureServer(server) {
+      server.middlewares.use(handler);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(handler);
+    },
+  };
+}
+
 export default defineConfig(({ command }) => ({
   plugins: [
+    decisionProxy(),
     {
       name: 'minify-html',
       apply: 'build',

@@ -210,6 +210,17 @@ export class Survival {
     return { gain, name: entry?.name || '鱼', hunger: s.hunger, sanity: s.sanity };
   }
 
+  /**
+   * Subtract sanity directly (0..1 scale). Used by world events that are scary
+   * rather than draining, e.g. a leviathan breaking the surface.
+   */
+  drainSanity(amount = 0) {
+    const s = this.state;
+    if (!(amount > 0)) return s.sanity;
+    s.sanity = clamp01(s.sanity - amount);
+    return s.sanity;
+  }
+
   /** Restore after a death: everything back to a survivable level. */
   revive() {
     const s = this.state;
