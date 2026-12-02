@@ -11,7 +11,9 @@
     "check": "node scripts/check.mjs",
     "size": "node scripts/size.mjs dist",
     "bench": "node scripts/bench.mjs",
-    "profile": "node scripts/profile.mjs"
+    "profile": "node scripts/profile.mjs",
+    "dm:calibrate": "node scripts/dm-calibrate.mjs",
+    "dm:learn": "node scripts/dm-learn.mjs"
   },
   "dependencies": {
     "three": "0.169.0"

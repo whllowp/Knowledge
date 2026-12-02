@@ -27,9 +27,11 @@ import { clamp, clamp01, lerp, rand, pickWeighted } from '../core/util.js';
 import { NPC_ARCHETYPE_IDS, NpcAngler } from '../entities/npcAngler.js';
 import { Leviathan, MONSTER_KINDS, monsterLabel } from '../entities/leviathan.js';
 import { DecisionClient, localAnswers } from './decisionModel.js';
+import { SpawnTuning, contextOf } from './spawnTuning.js';
 
 const MAX_NPCS = 2;
 const MAX_MONSTERS = 1;
+const ENGAGE_RADIUS = 9; // metres: walking this close counts as "engaged"
 const MIN_GAP = 11; // seconds between two decisions
 const IDLE_GAP = 24; // seconds of calm before asking again
 
@@ -52,6 +54,10 @@ export class SpawnDirector {
     this.game = game;
     this.client = opts.client || new DecisionClient({ provider: opts.provider || 'auto' });
     this.enabled = opts.enabled !== false;
+    /** Contextual bandit: learns which archetype actually gets walked up to. */
+    this.tuning = new SpawnTuning({ epsilon: opts.epsilon ?? 0.15 });
+    if (opts.tuning) this.tuning.load(opts.tuning);
+    this._saveTimer = 0;
 
     /** @type {NpcAngler[]} */
     this.npcs = [];
@@ -185,6 +191,9 @@ export class SpawnDirector {
       return w;
     };
 
+    // the learned bias for this exact context (daypart + weather mood)
+    const ctx = contextOf(st);
+
     const kindLocal = () => {
       const w = {};
       for (const k of kinds) w[k] = 1;
@@ -192,6 +201,8 @@ export class SpawnDirector {
       if (st.hour >= 17 || st.hour < 5) w.veteran = (w.veteran || 1) * 1.8;
       if (st.weather !== 'clear') w.boatman = (w.boatman || 1) * 1.6;
       if (st.level >= 5) w.trader = (w.trader || 1) * 1.8;
+      const b = this.tuning.bias('kind', ctx, kinds);
+      for (const k of kinds) w[k] = (w[k] || 1) * (b[k] ?? 1);
       return w;
     };
 
@@ -225,10 +236,13 @@ export class SpawnDirector {
 
     const beastKindLocal = () => {
       const deep = st.region === 'deep' || st.region === 'ocean' || st.depth > 22;
-      return {
+      const w = {
         leviathan: deep ? 1.7 : 0.7,
         serpent: deep ? 1.0 : 1.7,
       };
+      const b = this.tuning.bias('beastKind', ctx, ['leviathan', 'serpent']);
+      for (const k of Object.keys(w)) w[k] *= b[k] ?? 1;
+      return w;
     };
 
     const threatLocal = () => {
@@ -256,6 +270,7 @@ export class SpawnDirector {
         instructions: '如果刷新，哪一类钓客最贴合当前时间、天气与水域？',
         criteria: kindOptions,
         local: kindLocal,
+        sample: this._sampler,
       },
       spot: {
         type: 'choice',
@@ -277,6 +292,7 @@ export class SpawnDirector {
           serpent: '渊蛇：分节、敏捷、近岸',
         },
         local: beastKindLocal,
+        sample: this._sampler,
       },
       threat: {
         type: 'score',
@@ -296,7 +312,17 @@ export class SpawnDirector {
     this.sinceDecision += dt;
 
     // ---- age out and follow
-    for (const n of this.npcs) n.update(dt, { player: this.game.player, world: this.game.world });
+    const player = this.game.player;
+    for (const n of this.npcs) {
+      n.update(dt, { player, world: this.game.world });
+      // engagement = the player actually walked up to this one
+      if (!n.engaged && player?.position) {
+        if (n.distanceTo(player.position.x, player.position.z) < ENGAGE_RADIUS) {
+          n.engaged = true;
+          this.tuning.reward('kind', n.spawnCtx || 'unknown', n.archetype, 1);
+        }
+      }
+    }
     for (let i = this.npcs.length - 1; i >= 0; i--) {
       if (this.npcs[i].expired) this.despawnNpc(i, 'expired');
     }
@@ -314,9 +340,17 @@ export class SpawnDirector {
         player: this.game.player,
         emit: (type, payload) => this._onMonsterEvent(type, payload),
       });
+      this._watchBeast(m, dt);
     }
     for (let i = this.monsters.length - 1; i >= 0; i--) {
       if (this.monsters[i].expired) this.despawnMonster(i, 'expired');
+    }
+
+    // ---- persist what we learned (cheap, once a minute)
+    this._saveTimer += dt;
+    if (this._saveTimer > 60) {
+      this._saveTimer = 0;
+      this.persist();
     }
 
     // ---- ask on a cadence (never while a request is in flight)
@@ -403,13 +437,14 @@ export class SpawnDirector {
 
   /** Turn probability answers into spawns. */
   apply(answers, spots, st, entry) {
+    const ctx = contextOf(st);
     const pop = answers?.pop;
     if (pop && pop.noul >= 0.55 && this.npcs.length < MAX_NPCS) {
       const kind = answers.kind?.choice;
       const spotId = answers.spot?.choice;
       const spot = spots.find((s) => s.id === spotId) || spots[0];
       if (spot && NPC_LABEL[kind]) {
-        const npc = this.spawnNpc(kind, spot, entry);
+        const npc = this.spawnNpc(kind, spot, entry, ctx);
         if (npc) entry.spawned.push(`npc:${npc.archetype}@${spot.id}`);
       }
     }
@@ -418,12 +453,12 @@ export class SpawnDirector {
     if (beast && beast.noul >= 0.6 && this.monsters.length < MAX_MONSTERS) {
       const kind = MONSTER_KINDS.includes(answers.beastKind?.choice) ? answers.beastKind.choice : 'leviathan';
       const threat = clamp01((answers.threat?.score ?? 2) / 4);
-      const m = this.spawnMonster(kind, threat, entry);
+      const m = this.spawnMonster(kind, threat, entry, ctx);
       if (m) entry.spawned.push(`beast:${m.kind}`);
     }
   }
 
-  spawnNpc(archetype, spot, entry) {
+  spawnNpc(archetype, spot, entry, ctx = contextOf(this.state())) {
     const g = this.game;
     const y = spot.y ?? g.world?.groundHeightAt?.(spot.x, spot.z) ?? 0;
     const npc = new NpcAngler({
@@ -437,6 +472,9 @@ export class SpawnDirector {
       spotName: spot.name,
       onLine: (n, text) => this._onNpcLine(n, text),
     });
+    // remember the context it was chosen in, so the reward lands on the right arm
+    npc.spawnCtx = ctx;
+    npc.engaged = false;
     this.npcs.push(npc);
     this.spawnedNpc++;
     this.sinceNpc = 0;
@@ -444,12 +482,21 @@ export class SpawnDirector {
     return npc;
   }
 
-  spawnMonster(kind, threat, entry) {
+  spawnMonster(kind, threat, entry, ctx = contextOf(this.state())) {
     const g = this.game;
     const p = g.player?.position || { x: 0, z: 0 };
     const spot = this._findDeepWater(p.x, p.z);
     if (!spot) return null;
-    const monster = new Leviathan({ kind, x: spot.x, z: spot.z, size: threat, heading: rand(0, Math.PI * 2) });
+    return this.spawnMonsterAt(kind, spot.x, spot.z, threat, ctx);
+  }
+
+  /** Spawn a creature at an exact spot (debug/verify, and spawnMonster's tail). */
+  spawnMonsterAt(kind, x, z, size, ctx = contextOf(this.state())) {
+    const g = this.game;
+    const monster = new Leviathan({ kind, x, z, size, heading: rand(0, Math.PI * 2) });
+    monster.spawnCtx = ctx;
+    monster.seen = 0;
+    monster.seenOnce = false;
     this.monsters.push(monster);
     this.spawnedBeast++;
     this.sinceBeast = 0;
@@ -479,6 +526,7 @@ export class SpawnDirector {
   despawnNpc(index, reason) {
     const [npc] = this.npcs.splice(index, 1);
     if (!npc) return;
+    if (!npc.engaged) this.tuning.miss('kind', npc.spawnCtx || 'unknown', npc.archetype);
     npc.dispose();
     this.log.unshift({ at: Date.now(), reason: `despawn-npc:${reason}` });
     if (this.log.length > 12) this.log.length = 12;
@@ -487,6 +535,7 @@ export class SpawnDirector {
   despawnMonster(index, reason) {
     const [monster] = this.monsters.splice(index, 1);
     if (!monster) return;
+    if (!monster.seenOnce) this.tuning.miss('beastKind', monster.spawnCtx || 'unknown', monster.kind);
     monster.dispose();
     this.log.unshift({ at: Date.now(), reason: `despawn-beast:${reason}` });
     if (this.log.length > 12) this.log.length = 12;
@@ -515,6 +564,78 @@ export class SpawnDirector {
     g.hud?.notify?.(`${npc.label}：${text}`, 'info');
   }
 
+  /**
+   * A beast earns its reward by being *watched*: it has to be up, close
+   * enough to matter, and inside the player's view cone for ~0.4 s. That
+   * keeps the feedback tied to something the player actually chose to do.
+   */
+  _watchBeast(m, dt) {
+    if (m.seenOnce) return;
+    const player = this.game.player;
+    const cam = this.game.engine?.camera;
+    if (!player?.position || !cam) return;
+    if (m.surfaced < 0.35) {
+      m.seen = 0;
+      return;
+    }
+    const dx = m.x - player.position.x;
+    const dz = m.z - player.position.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 150 || dist < 1) {
+      m.seen = 0;
+      return;
+    }
+    const e = cam.matrixWorld.elements;
+    let fx = -e[8];
+    let fz = -e[10];
+    const fl = Math.hypot(fx, fz);
+    if (fl > 1e-4) {
+      fx /= fl;
+      fz /= fl;
+      const dot = (dx * fx + dz * fz) / dist;
+      if (dot > 0.82) {
+        m.seen += dt;
+        if (m.seen > 0.4) {
+          m.seenOnce = true;
+          this.tuning.reward('beastKind', m.spawnCtx || 'unknown', m.kind, 1);
+          this.log.unshift({ at: Date.now(), reason: `gaze:${m.kind}@${Math.round(dist)}m` });
+          if (this.log.length > 12) this.log.length = 12;
+          return;
+        }
+      } else {
+        m.seen = Math.max(0, m.seen - dt * 0.5);
+      }
+    }
+  }
+
+  /**
+   * Epsilon-greedy sampler for choice questions: exploit the highest weight
+   * (prior x learned bias), but explore uniformly `epsilon` of the time so a
+   * mis-judged arm can always win its way back.
+   */
+  _sampler = (keys, probs) => {
+    if (Math.random() < this.tuning.epsilon) return Math.floor(Math.random() * keys.length);
+    let best = 0;
+    for (let i = 1; i < probs.length; i++) if (probs[i] > probs[best]) best = i;
+    return best;
+  };
+
+  /** Debug: the current learned bias for the legal arms in this context. */
+  biasNow(slot = 'kind') {
+    const st = this.state();
+    const ctx = contextOf(st);
+    const arms = slot === 'kind' ? REGION_KINDS[st.region] || NPC_ARCHETYPE_IDS : ['leviathan', 'serpent'];
+    return { ctx, slot, arms, bias: this.tuning.bias(slot, ctx, arms) };
+  }
+
+  /** Write what we learned into the save profile (no-op outside a game). */
+  persist() {
+    const g = this.game;
+    if (!g?.profile) return false;
+    g.profile.spawnTuning = this.tuning.export();
+    return true;
+  }
+
   snapshot() {
     return {
       enabled: this.enabled,
@@ -526,6 +647,7 @@ export class SpawnDirector {
       sinceNpc: Math.round(this.sinceNpc),
       sinceBeast: Math.round(this.sinceBeast),
       client: this.client.snapshot(),
+      tuning: this.tuning.snapshot(),
       last: this.lastAnswer,
       log: this.log.slice(0, 6),
     };

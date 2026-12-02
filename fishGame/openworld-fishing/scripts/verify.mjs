@@ -602,6 +602,24 @@ async function main() {
   await dmlog('cleanup', `(() => { __DEBUG.spawn.clear(); return JSON.stringify({npcs: __GAME.spawnDirector.npcs.length, monsters: __GAME.spawnDirector.monsters.length}); })()`);
   step('spawn-v650', { dmFlow });
 
+  // ---- v6.6.0: the spawn bandit learns from player engagement
+  const learnFlow = [];
+  const lelog = async (label, expr) => {
+    const r = await cdp.evaluate(expr);
+    learnFlow.push({ label, ok: r.ok, value: r.value, error: r.error });
+    return r;
+  };
+  await lelog('reset', `(() => { const d = __GAME.spawnDirector; d.clear(); d.tuning.stats.clear(); d.tuning.pulls = 0; d.tuning.wins = 0; return JSON.stringify({pulls: d.tuning.pulls, eps: d.tuning.epsilon}); })()`);
+  await lelog('bias-shape', `(() => { const b = __DEBUG.spawn.bias('kind'); return JSON.stringify({ctx: b.ctx, arms: b.arms, keys: Object.keys(b.bias), sum: +Object.values(b.bias).reduce((s, v) => s + v, 0).toFixed(2)}); })()`);
+  await lelog('npc-reward', `(() => { const d = __GAME.spawnDirector; __DEBUG.spawn.clear(); const spots = d.candidates(); const n = d.spawnNpc(spots[0].archetype || 'veteran', spots[0], { spawned: [] }, 'dawn:clear'); const t = n.root.position; __GAME.player.teleport(t.x + 2, t.z + 2); __DEBUG.spawn.step(0.5); return JSON.stringify({engaged: !!n.engaged, pulls: d.tuning.pulls, wins: d.tuning.wins, value: d.tuning.value('kind', 'dawn:clear', n.archetype)}); })()`);
+  await lelog('npc-miss', `(() => { const d = __GAME.spawnDirector; __DEBUG.spawn.clear(); const spots = d.candidates(); const n = d.spawnNpc(spots[0].archetype || 'youth', spots[0], { spawned: [] }, 'night:storm'); n.age = n.lifetime + 1; __DEBUG.spawn.step(0.2); return JSON.stringify({remaining: d.npcs.length, pulls: d.tuning.pulls, wins: d.tuning.wins, value: d.tuning.value('kind', 'night:storm', n.archetype)}); })()`);
+  await lelog('beast-gaze', `(() => { const d = __GAME.spawnDirector; __DEBUG.spawn.clear(); const p = __GAME.player.position; const spot = d._findDeepWater(p.x, p.z) || { x: p.x + 70, z: p.z + 70 }; const m = d.spawnMonsterAt ? d.spawnMonsterAt('serpent', spot.x, spot.z, 0.6, 'dusk:clear') : null; if (!m) return JSON.stringify({none: true, reason: 'no deep water'}); const cam = __GAME.engine.camera; cam.position.set(p.x, p.y + 1.6, p.z); cam.lookAt(m.x, m.position.y + 1, m.z); cam.updateMatrixWorld(true); m.surfaced = 0.9; for (let i = 0; i < 4; i++) d._watchBeast(m, 0.2); return JSON.stringify({seenOnce: m.seenOnce, rows: d.tuning.snapshot().rows.filter(r => r.slot === 'beastKind').length, pulls: d.tuning.pulls}); })()`);
+  await lelog('persist', `(() => { __GAME.profile = __GAME.profile || {}; const ok = __DEBUG.spawn.persist(); const saved = __GAME.profile.spawnTuning; return JSON.stringify({ok, rows: saved ? saved.stats.length : 0, pulls: saved ? saved.pulls : 0}); })()`);
+  await lelog('roundtrip', `(() => { const d = __GAME.spawnDirector; const before = d.tuning.pulls; const data = d.tuning.export(); d.tuning.load({ stats: [] }); const zero = d.tuning.pulls; d.tuning.load(data); return JSON.stringify({before, afterReset: zero, restored: d.tuning.pulls === before, rows: d.tuning.snapshot().rows.length}); })()`);
+  await lelog('snapshot', `(() => { const t = __GAME.spawnDirector.tuning.snapshot(); return JSON.stringify({pulls: t.pulls, wins: t.wins, hitRate: t.hitRate, contexts: t.contexts, bestKind: t.best.kind}); })()`);
+  await lelog('cleanup', `(() => { __DEBUG.spawn.clear(); return __GAME.spawnDirector.npcs.length + __GAME.spawnDirector.monsters.length; })()`);
+  step('spawn-learn-v660', { learnFlow });
+
   // ---- v6.0.0: RSI (dream-evaluated, Pareto-front, gated rival evolution)
   const rsiFlow = [];
   const rsilog = async (label, expr) => {

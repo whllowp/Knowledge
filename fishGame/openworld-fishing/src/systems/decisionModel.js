@@ -59,6 +59,13 @@ function argmax(keys, probs) {
   return best;
 }
 
+/** Keep a custom sampler's answer inside the option range. */
+function clampIndex(i, n) {
+  const v = Math.round(Number(i));
+  if (!Number.isFinite(v)) return 0;
+  return Math.min(n - 1, Math.max(0, v));
+}
+
 /**
  * Deterministic local answer for one question.
  * @param {object} q  question (with optional `local(state)` hint)
@@ -77,7 +84,9 @@ export function localAnswer(q, state) {
     weights = Object.fromEntries(keys.map((k) => [k, 1]));
   }
   const probs = normalise(weights, keys);
-  const i = argmax(keys, probs);
+  // A question may bring its own sampler (bandit exploration); otherwise the
+  // local answer is deterministic: the most probable option wins.
+  const i = typeof q.sample === 'function' ? clampIndex(q.sample(keys, probs), keys.length) : argmax(keys, probs);
   const confidence = Math.round(probs[i] * 100) / 100;
   const probabilities = Object.fromEntries(keys.map((k, n) => [k, Math.round(probs[n] * 1000) / 1000]));
 

@@ -38,7 +38,7 @@ import { SpawnDirector } from './systems/spawnDirector.js';
 import { Leviathan } from './entities/leviathan.js';
 import { BAITS, LURES, baitById, lureById } from './data/gear.js';
 
-const VERSION = '6.5.0';
+const VERSION = '6.6.0';
 
 /** Photo-mode colour grades, applied to the canvas and baked into captures. */
 const PHOTO_FILTERS = {
@@ -225,7 +225,10 @@ class Game {
     this.contest = new Contest(this);
     // ---- decision-model spawn director (v6.5.0): NPC anglers + deep creatures
     const dmProvider = flag('dm', 'auto');
-    this.spawnDirector = new SpawnDirector(this, { provider: dmProvider });
+    this.spawnDirector = new SpawnDirector(this, {
+      provider: dmProvider,
+      tuning: this.profile?.spawnTuning || null,
+    });
     this.spawnDirector.init();
     this.contest.on('finish', (res) => {
       const me = res.table.find((e) => e.you);
@@ -1673,6 +1676,12 @@ if (import.meta.env.DEV) window.__DEBUG = {
     client: () => game.spawnDirector.client.snapshot(),
     last: () => game.spawnDirector.lastAnswer,
     snapshot: () => game.spawnDirector.snapshot(),
+    // what the bandit has learned (and how it changes the prior)
+    tuning: () => game.spawnDirector.tuning.snapshot(),
+    bias: (slot = 'kind') => game.spawnDirector.biasNow(slot),
+    reward: (slot, ctx, arm) => game.spawnDirector.tuning.reward(slot, ctx, arm, 1),
+    miss: (slot, ctx, arm) => game.spawnDirector.tuning.miss(slot, ctx, arm),
+    persist: () => game.spawnDirector.persist(),
     npc: (kind = 'veteran') => {
       const spots = game.spawnDirector.candidates();
       const spot = spots[0];

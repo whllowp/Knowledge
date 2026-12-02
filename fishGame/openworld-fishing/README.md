@@ -263,11 +263,36 @@ your hull.
   half-submerged) and 渊蛇 (nine coil spheres plus a head, hauling its whole back
   out of the water). Both avoid the shallows, rise on a timer, and — when you are
   within 90 m — push a toast, a low `rumble` and a small sanity hit.
+
+**The policy learns (v6.6).** The priors above are only a starting guess. A
+contextual bandit (`src/systems/spawnTuning.js`) keys every option by
+`slot | daypart:weather | option`, counts a *pull* each time the director spawns
+something, and takes its reward from what you actually do:
+
+- an NPC earns its reward when you walk within 9 m of it before it leaves;
+- a leviathan earns it only if it surfaces inside your view cone (35°) for 0.4 s —
+  spawning something you never look at counts as a miss.
+
+Values use Laplace smoothing (an unseen arm reads as average, not as garbage),
+decay slowly so a change of taste is followed, and come back as a 0.25×–4×
+multiplier on the model's prior, so the decision model's probability structure
+survives and is merely nudged. 15% of picks stay uniform, which lets a
+mis-judged option earn its way back. What it learns is saved with the profile
+(`profile.spawnTuning`) and reloaded next session.
+
+In a simulated 15-context run (`node scripts/dm-learn.mjs`) the learned policy
+picks the archetype a player would actually approach **59.1%** of the time
+against **49.1%** for the fixed priors, and gets **12 of 15** contexts right —
+the three misses are all storm rows whose ground truth differs by ≤ 0.12.
 - `node scripts/dm-calibrate.mjs` sweeps 48 world states through the local
   provider and prints the spawn rate per condition, so the priors can be tuned
   without spending model tokens: 33.3% of states produce an NPC (young/veteran/
   boatman split follows the clock and weather), 50% produce a beast — 0 at clear
   noon (0.55), on in rain (0.63) and storm (0.71).
+- `node scripts/dm-learn.mjs` replays a simulated year of spawns against a
+  ground-truth taste table and prints the learning curve, the per-context arm it
+  settled on, and the uplift over the frozen priors (`--rounds 1500` for a long
+  run). It runs the real `questions()` + sampler, so it measures shipped code.
 
 Set `DASHSCOPE_API_KEY` (and optionally `DASHSCOPE_WORKSPACE`) to switch the same
 questions over to the cloud endpoint through the `/decision` dev proxy; without
