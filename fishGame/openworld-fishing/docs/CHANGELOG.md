@@ -8,6 +8,50 @@
 
 ---
 
+## v6.7.0 — 云端决策路径实测 + 答案校验
+
+v6.5 写好了 `/decision` 代理与云端 provider，但**从没对着真接口跑过**（本机没有
+`DASHSCOPE_API_KEY`）。这一版用一个说同样协议的 mock 上游，把整条链路真正跑通，并补上了
+一个真实部署迟早会踩到的问题：模型答非所问。
+
+### 链路实测（`scripts/dm-mock.mjs` + `probe-cloud.json`）
+
+mock 上游实现 System One 的响应格式（`answers` + `usage.input_tokens` + `latency_ms`），
+并支持 `ok / fail / slow / garbage / drift` 五种模式；dev server 用
+`DECISION_MODEL_URL=http://127.0.0.1:5199/v1/systemone` 起在 5179，浏览器用 `?dm=cloud`。
+
+| 场景 | 结果 |
+|---|---|
+| 正常应答 | `source=cloud`，`latency 41ms`，直接消费云端答案并刷出 `npc:boatman@lake_weeds` |
+| 上游 500 | `source=local`，`fallbacks=1`，`lastError="decision http 500"` |
+| 上游卡死 | 2604ms 触发超时（客户端上限 2600ms）→ 回落本地，`fallbacks=2` |
+| 200 但空 body | `decision: empty answers` → 回落本地 |
+| 恢复后 | 自动回到 `cloud`（无需重启） |
+
+请求侧同时断言：`Authorization: Bearer mock-key` 由代理注入、浏览器看不到 key；
+模型名透传；6 个问题（`pop/kind/spot/beast/beastKind/threat`）类型正确；
+`local` 与 `sample` 这两个客户端专属字段**没有泄漏到请求体**。
+
+### 答案校验（`sanitise()`）
+
+模型完全可能答 `"choice": "old fisherman"`，而问题的选项键是
+`veteran|youth|trader|boatman`。以前这种答案会被原样喂给刷新导演，`apply()` 找不到对应
+选项就静默不刷——一次判断白白浪费，而且没有任何痕迹。
+
+现在每个云端答案都会对照自己的选项空间校验：`choice` 必须在 criteria 的键里、
+`noul` 必须是数字、`score` 必须是数字。不合格的那**一问**用本地答案替换，其余保留，
+并计入 `stats.repaired` 与 `entry.repaired`。实测 drift 模式（模型返回 `old fisherman` /
+缺失字段 / `"score": "very"`）：`repaired=5`，唯一的合法字段 `pop=0.91` 原样保留，
+其余回落到本地（`kind=youth(42%)`、`threat=1.95/4`）。
+
+### 离线回归（`scripts/dm-client-test.mjs`，14 项断言）
+
+不需要浏览器、不需要 key：进程内起一个同样协议的服务端，直接驱动 `DecisionClient`
+走完 happy path / 500 / 超时 / 空 body / drift / local-only 六种情形，断言
+`source`、`fallbacks`、`repaired`、token 计数与延迟。`npm run dm:test` 全绿。
+
+---
+
 ## v6.6.0 — 刷新策略会自己学习（上下文老虎机）
 
 v6.5 的刷新由决策模型驱动，但「挑哪个」用的始终是设计者写死的先验：它会一直按

@@ -13,7 +13,9 @@
     "bench": "node scripts/bench.mjs",
     "profile": "node scripts/profile.mjs",
     "dm:calibrate": "node scripts/dm-calibrate.mjs",
-    "dm:learn": "node scripts/dm-learn.mjs"
+    "dm:learn": "node scripts/dm-learn.mjs",
+    "dm:test": "node scripts/dm-client-test.mjs",
+    "dm:mock": "node scripts/dm-mock.mjs --port 5199"
   },
   "dependencies": {
     "three": "0.169.0"

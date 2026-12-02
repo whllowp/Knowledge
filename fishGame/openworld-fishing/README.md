@@ -298,6 +298,29 @@ Set `DASHSCOPE_API_KEY` (and optionally `DASHSCOPE_WORKSPACE`) to switch the sam
 questions over to the cloud endpoint through the `/decision` dev proxy; without
 them the game runs on the local scorer.
 
+**Cloud path, verified without a key (v6.7).** `scripts/dm-mock.mjs` speaks the
+System One wire format and can be told to misbehave (`ok / fail / slow / garbage
+/ drift`), so the whole cloud branch — proxy, bearer auth, parsing, timeout,
+fallback — runs for real against it:
+
+```
+node scripts/dm-mock.mjs --port 5199
+DECISION_MODEL_URL=http://127.0.0.1:5199/v1/systemone DASHSCOPE_API_KEY=mock-key \
+  npx vite --port 5179     # then open ?dm=cloud
+```
+
+Measured: a normal answer is consumed (`source=cloud`, 41 ms, spawns the option
+the model chose); a 500, a hang past the 2.6 s budget and a 200 with no body all
+fall back to the local scorer and bump `stats.fallbacks`; recovery needs no
+restart. The request is asserted to carry `Authorization: Bearer …` from the
+proxy only, no `local`/`sample` hints, and the six typed questions.
+
+A model can answer outside the option space (`"choice": "old fisherman"` when the
+keys are `veteran|youth|trader|boatman`). Each cloud answer is now validated
+against its own criteria: the offending question falls back to the local answer,
+the rest of the batch survives, and the count lands in `stats.repaired`.
+`npm run dm:test` exercises all of this offline (14 assertions, no browser).
+
 ## Verification
 
 The game is verified in a real browser, headlessly, with Chrome DevTools Protocol:

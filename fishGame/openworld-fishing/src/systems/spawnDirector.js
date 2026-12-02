@@ -393,6 +393,7 @@ export class SpawnDirector {
       reason,
       source: result.source,
       error: result.error || null,
+      repaired: result.repaired || 0,
       state: { region: st.region, hour: st.hour, night: st.night, weather: st.weather, depth: st.depth, sanity: st.sanity },
       answers: summarise(result.answers),
       spawned: [],

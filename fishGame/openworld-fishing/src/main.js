@@ -38,7 +38,7 @@ import { SpawnDirector } from './systems/spawnDirector.js';
 import { Leviathan } from './entities/leviathan.js';
 import { BAITS, LURES, baitById, lureById } from './data/gear.js';
 
-const VERSION = '6.6.0';
+const VERSION = '6.7.0';
 
 /** Photo-mode colour grades, applied to the canvas and baked into captures. */
 const PHOTO_FILTERS = {

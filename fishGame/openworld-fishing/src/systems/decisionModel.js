@@ -124,6 +124,35 @@ function wireQuestion(q) {
   return wire;
 }
 
+/**
+ * Keep cloud answers inside the question's own option space.
+ *
+ * A model can answer `"choice": "old fisherman"` when the criteria keys are
+ * `veteran|youth|trader|boatman`, or return a `noul` without a number. Anything
+ * that does not fit is replaced by the local answer for that one question — the
+ * rest of the batch is kept, so one bad field cannot throw away a whole decision.
+ *
+ * @returns {number} how many questions had to be replaced
+ */
+function sanitise(answers, state, questions) {
+  let repaired = 0;
+  for (const [id, q] of Object.entries(questions)) {
+    const a = answers[id];
+    const keys = optionKeys(q);
+    let bad = !a || typeof a !== 'object';
+    if (!bad) {
+      if (q.type === 'choice') bad = !keys.includes(a.choice);
+      else if (q.type === 'noul') bad = !Number.isFinite(Number(a.noul));
+      else if (q.type === 'score') bad = !Number.isFinite(Number(a.score));
+    }
+    if (bad) {
+      answers[id] = localAnswer(q, state);
+      repaired++;
+    }
+  }
+  return repaired;
+}
+
 export class DecisionClient {
   /**
    * @param {object} opts
@@ -144,6 +173,7 @@ export class DecisionClient {
       cloud: 0,
       local: 0,
       fallbacks: 0,
+      repaired: 0,
       lastLatencyMs: 0,
       tokens: 0,
       lastSource: 'local',
@@ -190,9 +220,11 @@ export class DecisionClient {
     if (this.usingCloud) {
       try {
         const answers = await this._post(state, questions);
+        const repaired = sanitise(answers, state, questions);
+        this.stats.repaired += repaired;
         this.stats.cloud++;
         this.stats.lastSource = 'cloud';
-        return { answers, source: 'cloud' };
+        return { answers, source: 'cloud', repaired };
       } catch (err) {
         this.lastError = String((err && err.message) || err);
         this.stats.fallbacks++;
